@@ -1,3 +1,6 @@
+- 2026-12-01 **1.0.6**
+    - A push cancels the running pipeline of an earlier commit of the same branch
+
 - 2026-12-01 **1.0.5**
     - Documentation separates derived image configuration, gateway credentials and development, and explains which user starts SSH and which user runs interactive sessions
 
