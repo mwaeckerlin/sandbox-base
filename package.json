@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/sandbox-base",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "scripts": {
     "build": "docker compose build",
     "deploy": "docker compose push",
