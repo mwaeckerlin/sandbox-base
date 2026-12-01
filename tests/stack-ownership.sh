@@ -31,6 +31,62 @@ mkdir "${WORK}/bin" "${WORK}/state"
 cat > "${WORK}/bin/docker" << 'FAKE'
 #!/usr/bin/env bash
 echo "$* [project=${COMPOSE_PROJECT_NAME:-}]" >> "${FAKE_DOCKER_LOG}"
+# the private image of a check: a build creates the tag (FAKE_IMAGE_STATE is the
+# directory that holds it), a lookup prints its id, a removal deletes it;
+# FAKE_BUILD_ID is the id that a build gives it, FAKE_BUILD_SLEEP lets a build
+# last, FAKE_BUILD_FAIL lets it fail after it created the tag, FAKE_CHECK_LS
+# lets the lookup fail, or fail from the second one on
+if [[ -n "${FAKE_IMAGE_STATE:-}" ]]; then
+    if [[ "$1" == compose && " $* " == *" build "* && " $* " == *"check-image.yml"* ]]; then
+        [[ -z "${FAKE_BUILD_SLEEP:-}" ]] || command -p sleep "${FAKE_BUILD_SLEEP}"
+        printf '%s\n' "${FAKE_BUILD_ID:-img1}" > "${FAKE_IMAGE_STATE}/check"
+        [[ "${FAKE_BUILD_FAIL:-}" != fail ]] || exit 1
+    fi
+    if [[ "$1 $2" == "image ls" ]]; then
+        reference=""
+        for argument in "$@"; do
+            [[ "${argument}" == reference=* ]] && reference="${argument#reference=}"
+        done
+        if [[ "${reference}" == *":check-${FAKE_OWNER}" ]]; then
+            [[ "${FAKE_CHECK_LS:-}" != fail ]] || exit 1
+            if [[ "${FAKE_CHECK_LS:-}" == after_first ]]; then
+                count=$(cat "${FAKE_IMAGE_STATE}/ls-count" 2> /dev/null || echo 0)
+                echo $((count + 1)) > "${FAKE_IMAGE_STATE}/ls-count"
+                [[ ${count} -lt 1 ]] || exit 1
+            fi
+            [[ ! -f "${FAKE_IMAGE_STATE}/check" ]] || cat "${FAKE_IMAGE_STATE}/check"
+            exit 0
+        fi
+    fi
+    if [[ "$1 $2" == "image rm" && "$3" == *":check-${FAKE_OWNER}" ]]; then
+        [[ "${FAKE_RM:-}" != fail ]] || exit 1
+        rm -f "${FAKE_IMAGE_STATE}/check"
+        exit 0
+    fi
+fi
+# the sweep of the containers of a run: the listing prints the ids that the case sets
+if [[ "$1" == ps && " $* " == *" --quiet "* ]]; then
+    [[ "${FAKE_SWEEP:-}" != fail ]] || exit 1
+    [[ -z "${FAKE_SWEEP:-}" ]] || printf '%s\n' "${FAKE_SWEEP}"
+    exit 0
+fi
+# a container that cannot be removed
+if [[ "$1" == rm && "${FAKE_RM_CONTAINER:-}" == fail ]]; then
+    echo "Error response from daemon: removal of container is already in progress" >&2
+    exit 1
+fi
+# a removal that lasts (that of the container named in FAKE_RM_SLEEP_ON), so that a
+# second signal arrives while this child is active
+if [[ "$1" == rm && -n "${FAKE_RM_SLEEP:-}" && ( -z "${FAKE_RM_SLEEP_ON:-}" || "$*" == *"${FAKE_RM_SLEEP_ON}"* ) ]]; then
+    [[ -z "${FAKE_RM_MARK:-}" ]] || : > "${FAKE_RM_MARK}"
+    command -p sleep "${FAKE_RM_SLEEP}"
+    [[ -z "${FAKE_RM_DONE:-}" ]] || : > "${FAKE_RM_DONE}"
+fi
+# a run or a create that lasts, so that a signal arrives while this child is active
+if [[ ( "$1" == run || "$1" == create ) && -n "${FAKE_RUN_SLEEP:-}" && ( -z "${FAKE_RUN_SLEEP_ON:-}" || "$*" == *"${FAKE_RUN_SLEEP_ON}"* ) ]]; then
+    [[ -z "${FAKE_RUN_MARK:-}" ]] || : > "${FAKE_RUN_MARK}"
+    command -p sleep "${FAKE_RUN_SLEEP}"
+fi
 # the volumes and networks of a stack: FAKE_VOLUMES and FAKE_NETWORKS name the
 # listing (own, foreign, unlabelled, mixed, fail), FAKE_VOLUMES_VIA and
 # FAKE_NETWORKS_VIA the filter that shows it (label, name, both)
@@ -310,7 +366,7 @@ fi
 
 # the lock of the stack is held: the runner touches nothing
 mkdir -p "${E2E_LOCK_DIR}"
-exec 8> "${E2E_LOCK_DIR}/${REPO}-e2e-${OWNER}-${STACK}.lock"
+exec 8> "${E2E_LOCK_DIR}/e2e-${STACK}.lock"
 flock -n 8
 _runner own
 if [[ ${STATUS} -ne 0 ]] && ! _changed && [[ "${OUTPUT}" == *"another command of the stack ${STACK}"* ]]; then
@@ -403,12 +459,36 @@ for failure in BUILD UP; do
     fi
 done
 
+# the default place of the locks is the ignored build/ of the checkout, as
+# `e2e-<stack>.lock` and `check-image.lock`; a copy of the helpers shows it
+# without leaving a file in the checkout
+mkdir -p "${WORK}/checkout/tests"
+cp "${ROOT}/tests/stack.sh" "${ROOT}/tests/private-image.sh" "${WORK}/checkout/tests/"
+LOCK=$(env -u E2E_LOCK_DIR bash -c 'source "$1/tests/stack.sh"; stack_use "$2" x.yml; echo "${STACK_LOCK}"' _ "${WORK}/checkout" "${STACK}")
+if [[ "${LOCK}" == "${WORK}/checkout/build/e2e-${STACK}.lock" && -f "${LOCK}" ]]; then
+    _pass "stack_lock_lives_in_the_build_directory_of_the_checkout"
+else
+    _fail "stack_lock_lives_in_the_build_directory_of_the_checkout" "«${LOCK}»"
+fi
+LOCK=$(env -u E2E_LOCK_DIR bash -c 'source "$1/tests/private-image.sh"; private_lock; echo "${PRIVATE_LOCK}"' _ "${WORK}/checkout")
+if [[ "${LOCK}" == "${WORK}/checkout/build/check-image.lock" && -f "${LOCK}" ]]; then
+    _pass "check_image_lock_lives_in_the_build_directory_of_the_checkout"
+else
+    _fail "check_image_lock_lives_in_the_build_directory_of_the_checkout" "«${LOCK}»"
+fi
+
 echo "==> Ownership contract: tests/private-image.sh"
 
 # _private <down-less script>: runs a script that sources tests/private-image.sh
 _private() {
     : > "${FAKE_DOCKER_LOG}"
-    OUTPUT=$(FAKE_RM="$1" PRIVATE_LOCK_WAIT=1 bash -c 'source "$1/tests/private-image.sh"; trap private_exit EXIT; '"$2" _ "${ROOT}" "${PRODUCT}" 2>&1)
+    mkdir -p "${WORK}/img"
+    if [[ -n "${PRIOR:-}" ]]; then
+        printf '%s\n' "${PRIOR}" > "${WORK}/img/check"
+    else
+        rm -f "${WORK}/img/check" "${WORK}/img/ls-count"
+    fi
+    OUTPUT=$(FAKE_IMAGE_STATE="${WORK}/img" FAKE_RM="$1" PRIVATE_LOCK_WAIT=1 bash -c 'source "$1/tests/private-image.sh"; trap private_exit EXIT; '"$2" _ "${ROOT}" "${PRODUCT}" 2>&1)
     STATUS=$?
 }
 
@@ -440,7 +520,7 @@ fi
 # the lock of the check images is held by another script of the checkout: the
 # script neither builds nor reads nor removes
 mkdir -p "${E2E_LOCK_DIR}"
-exec 8> "${E2E_LOCK_DIR}/${REPO}-check-${OWNER}.lock"
+exec 8> "${E2E_LOCK_DIR}/check-image.lock"
 flock -n 8
 _private "" 'private_image "$2" || exit 1; exit 0'
 if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"holds the lock"* ]] && ! _changed; then
@@ -449,6 +529,151 @@ else
     _fail "check_image_is_not_built_while_another_script_holds_the_lock" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
 fi
 exec 8>&-
+
+echo "==> Ownership contract: the cleanup of the check image and of the containers of a run"
+
+# _wrapped <seconds> <script> [argument ...]: the real contract script under
+# `timeout` with TERM after <seconds> to the script alone (--foreground), so the
+# signal arrives while a child still runs; the status of the script is kept
+_wrapped() {
+    local seconds="$1"
+    shift
+    : > "${FAKE_DOCKER_LOG}"
+    mkdir -p "${WORK}/img"
+    rm -f "${WORK}/img/check" "${WORK}/img/ls-count"
+    OUTPUT=$(cd "${ROOT}" && FAKE_IMAGE_STATE="${WORK}/img" PRIVATE_LOCK_WAIT=1 timeout --foreground --preserve-status -s TERM "${seconds}" bash "${ROOT}/tests/$1" "${@:2}" 2>&1)
+    STATUS=$?
+}
+SWEPT=$(printf '%064x' 7)
+TAG="${PRODUCT}:check-${OWNER}"
+
+# a signal during the build: the tag that the build created is removed, the status is that of TERM
+FAKE_BUILD_SLEEP=3 _wrapped 1 config-contract.sh "${PRODUCT}"
+if [[ ${STATUS} -eq 143 && ! -f "${WORK}/img/check" ]] && grep -q "^image rm ${TAG}" "${FAKE_DOCKER_LOG}"; then
+    _pass "a_signal_during_the_build_removes_the_private_image_and_keeps_the_status"
+else
+    _fail "a_signal_during_the_build_removes_the_private_image_and_keeps_the_status" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+
+# a signal during the contract, while a container command runs: the containers of
+# the run that are left are found by the label of the run and removed by their ids,
+# the private image is removed, and the status is that of TERM
+FAKE_RUN_SLEEP=3 FAKE_SWEEP="${SWEPT}" _wrapped 1 config-contract.sh "${PRODUCT}"
+RUN_LABEL=$(grep -o -m 1 -E -e "--filter label=${REPO}.e2e-run=[^ ]+" "${FAKE_DOCKER_LOG}")
+if [[ ${STATUS} -eq 143 && ! -f "${WORK}/img/check" && -n "${RUN_LABEL}" ]] \
+        && grep -q "^ps -a --quiet --no-trunc ${RUN_LABEL}" "${FAKE_DOCKER_LOG}" \
+        && grep -q "^rm -fv ${SWEPT}" "${FAKE_DOCKER_LOG}" && grep -q "^image rm ${TAG}" "${FAKE_DOCKER_LOG}"; then
+    _pass "a_signal_during_the_contract_removes_the_containers_of_the_run_by_label_and_id_and_the_image"
+else
+    _fail "a_signal_during_the_contract_removes_the_containers_of_the_run_by_label_and_id_and_the_image" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+
+# every transient container carries the owner, the machine and the run label, and
+# the sweep asks for exactly the label of the run
+_wrapped 30 config-contract.sh "${PRODUCT}"
+RUN_LABEL=$(grep -o -m 1 -E -e "--filter label=${REPO}.e2e-run=[^ ]+" "${FAKE_DOCKER_LOG}")
+RUN_VALUE="${RUN_LABEL#--filter label=}"
+UNLABELLED=$(grep -E '^(run|create) ' "${FAKE_DOCKER_LOG}" | grep -c -v -E -e "--label claude.machine-run=[^ ]* --label ${REPO}.e2e-owner=${OWNER} --label ${RUN_VALUE//./\\.}( |\$)")
+if [[ -n "${RUN_VALUE}" && ${UNLABELLED} -eq 0 ]] && grep -q -E '^(run|create) ' "${FAKE_DOCKER_LOG}"; then
+    _pass "every_transient_container_carries_the_owner_the_machine_and_the_run_label"
+else
+    _fail "every_transient_container_carries_the_owner_the_machine_and_the_run_label" "run label «${RUN_VALUE}», ${UNLABELLED} containers without it: $(grep -E '^(run|create) ' "${FAKE_DOCKER_LOG}")"
+fi
+
+# a failed build that created the tag is cleaned up like any other
+FAKE_BUILD_FAIL=fail _wrapped 30 config-contract.sh "${PRODUCT}"
+if [[ ${STATUS} -ne 0 && ! -f "${WORK}/img/check" ]] && grep -q "^image rm ${TAG}" "${FAKE_DOCKER_LOG}"; then
+    _pass "a_failed_build_that_created_the_tag_removes_it"
+else
+    _fail "a_failed_build_that_created_the_tag_removes_it" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+
+# a lookup that fails at the cleanup fails a green script, keeps the status of a
+# red one, and removes nothing it could not look up
+FAKE_CHECK_LS=after_first _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"could not be looked up"* ]] && ! grep -q "^image rm" "${FAKE_DOCKER_LOG}"; then
+    _pass "a_failed_lookup_at_the_cleanup_fails_a_green_script_and_removes_nothing"
+else
+    _fail "a_failed_lookup_at_the_cleanup_fails_a_green_script_and_removes_nothing" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+FAKE_CHECK_LS=after_first _private "" 'private_image "$2" || exit 1; exit 3'
+if [[ ${STATUS} -eq 3 ]]; then
+    _pass "a_failed_lookup_at_the_cleanup_keeps_the_status_of_a_red_script"
+else
+    _fail "a_failed_lookup_at_the_cleanup_keeps_the_status_of_a_red_script" "exit ${STATUS}: ${OUTPUT}"
+fi
+# a lookup that fails before the build stops the script before it builds
+FAKE_CHECK_LS=fail _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -ne 0 ]] && ! grep -q " build " "${FAKE_DOCKER_LOG}"; then
+    _pass "a_failed_lookup_before_the_build_builds_nothing"
+else
+    _fail "a_failed_lookup_before_the_build_builds_nothing" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+# a tag that existed before with the same image id stays; one that the build changed is removed
+PRIOR=img1 FAKE_BUILD_ID=img1 _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -eq 0 ]] && ! grep -q "^image rm" "${FAKE_DOCKER_LOG}" && [[ -f "${WORK}/img/check" ]]; then
+    _pass "a_tag_that_existed_before_with_the_same_id_stays"
+else
+    _fail "a_tag_that_existed_before_with_the_same_id_stays" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+PRIOR=img1 FAKE_BUILD_ID=img2 _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -eq 0 ]] && grep -q "^image rm ${TAG}" "${FAKE_DOCKER_LOG}" && [[ ! -f "${WORK}/img/check" ]]; then
+    _pass "a_tag_that_the_build_changed_is_removed"
+else
+    _fail "a_tag_that_the_build_changed_is_removed" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+# a sweep that cannot list the containers of the run, or whose removal fails, fails a green script
+FAKE_SWEEP=fail _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"containers of this run could not be looked up"* ]]; then
+    _pass "a_sweep_that_cannot_list_the_containers_fails_a_green_script"
+else
+    _fail "a_sweep_that_cannot_list_the_containers_fails_a_green_script" "exit ${STATUS}: ${OUTPUT}"
+fi
+FAKE_SWEEP="${SWEPT}" FAKE_RM_CONTAINER=fail _private "" 'private_image "$2" || exit 1; exit 0'
+if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"of this run could not be removed"* ]]; then
+    _pass "a_sweep_whose_removal_fails_fails_a_green_script"
+else
+    _fail "a_sweep_whose_removal_fails_fails_a_green_script" "exit ${STATUS}: ${OUTPUT}"
+fi
+
+
+# a second signal during the cleanup does not end it: the removal that runs
+# completes, the lock stays held while the cleanup runs, also after the second
+# signal, the removal of the image still follows, the lock is free afterwards,
+# and the status of the first signal is kept. the inner timeout delivers the
+# first signal to the command alone after 1 s, while a container command runs, and the
+# outer timeout, which owns the process group, delivers the second to the group after
+# 3.5 s, while a removal runs.
+rm -f "${WORK}/rm-started" "${WORK}/rm-done"
+: > "${FAKE_DOCKER_LOG}"
+mkdir -p "${WORK}/img"
+rm -f "${WORK}/img/check" "${WORK}/img/ls-count"
+(
+    cd "${ROOT}" && FAKE_IMAGE_STATE="${WORK}/img" PRIVATE_LOCK_WAIT=1 FAKE_RUN_SLEEP=2 FAKE_SWEEP="${SWEPT}" \
+        FAKE_RM_SLEEP=3 FAKE_RM_SLEEP_ON="${SWEPT}" FAKE_RM_MARK="${WORK}/rm-started" FAKE_RM_DONE="${WORK}/rm-done" \
+        timeout --preserve-status --signal=TERM 3.5 timeout --foreground --preserve-status --signal=TERM 1 bash "${ROOT}/tests/config-contract.sh" "${PRODUCT}" > "${WORK}/second.out" 2>&1
+) &
+JOB=$!
+for _ in $(seq 150); do
+    [[ -f "${WORK}/rm-started" ]] && break
+    command -p sleep 0.1
+done
+LOCK="${E2E_LOCK_DIR}/check-image.lock"
+HELD_BEFORE=0
+( flock -n 8 ) 8> "${LOCK}" || HELD_BEFORE=1
+command -p sleep 2
+HELD_AFTER_SECOND=0
+( flock -n 8 ) 8> "${LOCK}" || HELD_AFTER_SECOND=1
+wait "${JOB}"
+STATUS=$?
+FREE=0
+( flock -n 8 ) 8> "${LOCK}" && FREE=1
+if [[ ${STATUS} -eq 143 && ${HELD_BEFORE} -eq 1 && ${HELD_AFTER_SECOND} -eq 1 && ${FREE} -eq 1 && -f "${WORK}/rm-done" && ! -f "${WORK}/img/check" ]] \
+        && grep -q "^image rm ${TAG}" "${FAKE_DOCKER_LOG}"; then
+    _pass "a_second_signal_during_the_cleanup_does_not_end_it_and_keeps_the_lock_and_the_status"
+else
+    _fail "a_second_signal_during_the_cleanup_does_not_end_it_and_keeps_the_lock_and_the_status" "exit ${STATUS}, lock held before ${HELD_BEFORE} after the second signal ${HELD_AFTER_SECOND}, free ${FREE}, removal done $([[ -f "${WORK}/rm-done" ]] && echo yes || echo no), image $([[ -f "${WORK}/img/check" ]] && echo left || echo removed): $(tail -n 5 "${WORK}/second.out"); $(grep -E '^(rm|image rm)' "${FAKE_DOCKER_LOG}")"
+fi
 
 echo ""
 echo "==> Ownership contract results: ${PASS} passed, ${FAIL} failed"

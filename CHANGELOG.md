@@ -1,3 +1,7 @@
+- 2026-12-01 **1.0.10**
+    - Private-image cleanup records attempted tags before building, preserves unchanged pre-existing images and removes containers by run label and full ID. Lookup or removal failures make a successful check fail.
+    - Private-image checks preserve INT status `130` and TERM status `143` through cleanup. Cleanup keeps its lock and finishes despite repeated signals; contract cases exercise TERM during builds, checks and removal.
+
 - 2026-12-01 **1.0.9**
     - Test cleanup also verifies ownership of idle volumes and networks. Resources without matching ownership are retained and make the test run fail.
     - Failed E2E builds and startup now stop before any client test and retain checked cleanup. Runner contracts cover these failures and verify continuation after a failed group with the final success or failure status.

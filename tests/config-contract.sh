@@ -24,7 +24,7 @@ _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("${1//:check-${PRIVATE_OWNER}/}"); 
 
 _check() {
     local name="$1" cmd="$2" msg="$3"
-    if docker run --rm --pull=never --entrypoint /bin/bash "${IMAGE}" -c "${cmd}" > /dev/null 2>&1; then
+    if docker run --rm --pull=never "${CONTAINER_LABELS[@]}" --entrypoint /bin/bash "${IMAGE}" -c "${cmd}" > /dev/null 2>&1; then
         _pass "${IMAGE}_${name}"
     else
         _fail "${IMAGE}_${name}" "${msg}"

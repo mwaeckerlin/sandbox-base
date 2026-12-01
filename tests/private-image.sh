@@ -3,26 +3,44 @@
 # the repository, under a tag of this checkout (tests/check-image.yml), and the
 # script reads that tag in every inspect, create and run. Another checkout that
 # builds the product name meanwhile cannot replace the image under check, and
-# the lock of this checkout, held from the build to the removal of the image,
+# the lock of this checkout, held from the build to the end of the cleanup,
 # keeps another script of this checkout from building, reading or removing the
 # same tag meanwhile. The build for publication stays `npm run build`; a build
 # of the same sources comes from the cache and is the same image. Names in the
 # output keep the product name.
+#
+# The cleanup is registered before anything is built or started: the tag is
+# recorded before the build starts, so an interrupted or failed build is
+# cleaned up as well; INT and TERM end the script after the command that runs,
+# and the EXIT trap of the script removes the containers of this run, found by
+# the label of the run, and the private image. A tag that existed before the
+# build with the same image id stays.
 
 PRIVATE_ROOT="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")"
 PRIVATE_OWNER="$(printf '%s' "${PRIVATE_ROOT}" | sha256sum | cut -c1-8)"
 PRIVATE_PRODUCT="mwaeckerlin/sandbox-base"
 PRIVATE_COMPOSE="docker-compose.yml"
 export CHECK_OWNER="${PRIVATE_OWNER}"
+# the private tags that this script tried to build, and the id each of them had before
 PRIVATE_BUILT=()
+PRIVATE_PRIOR=()
 PRIVATE_LOCKED=""
+# the label of this run, and the labels of every container that it creates
+PRIVATE_RUN_LABEL="sandbox-base.e2e-run=${PRIVATE_OWNER}-$$-${RANDOM}${RANDOM}"
+CONTAINER_LABELS=(--label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --label "sandbox-base.e2e-owner=${PRIVATE_OWNER}" --label "${PRIVATE_RUN_LABEL}")
+
+# a signal ends the script, with the usual status, after the command that runs;
+# the EXIT trap of the script does the cleanup
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # private_lock: takes the lock of the check images of this checkout, waits for
 # another script of this checkout up to PRIVATE_LOCK_WAIT seconds, and holds it
 # until the script ends
 private_lock() {
     [[ -z "${PRIVATE_LOCKED}" ]] || return 0
-    local lock="${E2E_LOCK_DIR:-${TMPDIR:-/tmp}}/sandbox-base-check-${PRIVATE_OWNER}.lock"
+    local lock="${E2E_LOCK_DIR:-${PRIVATE_ROOT}/build}/check-image.lock"
+    PRIVATE_LOCK="${lock}"
     mkdir -p "$(dirname "${lock}")"
     exec 7> "${lock}"
     if ! flock -w "${PRIVATE_LOCK_WAIT:-1800}" 7; then
@@ -32,6 +50,19 @@ private_lock() {
     PRIVATE_LOCKED=1
 }
 
+# private_reference <tag>: records a tag that this script is about to build, before
+# the build starts, with the id that the tag has now (empty for none); the cleanup
+# removes it again, newest first, unless the build left the id as it was
+private_reference() {
+    local prior
+    if ! prior=$(docker image ls --quiet --filter "reference=$1"); then
+        echo "FAIL  the image $1 could not be looked up before its build" >&2
+        return 1
+    fi
+    PRIVATE_BUILT+=("$1")
+    PRIVATE_PRIOR+=("${prior%%$'\n'*}")
+}
+
 # private_image <image>: sets TESTED to the tag of this checkout when <image>
 # is the product name of this repository, built now; another image stays as given
 private_image() {
@@ -39,8 +70,8 @@ private_image() {
     [[ "$1" == "${PRIVATE_PRODUCT}" ]] || return 0
     private_lock || return 1
     TESTED="${PRIVATE_PRODUCT}:check-${PRIVATE_OWNER}"
+    private_reference "${TESTED}" || return 1
     docker compose -f "${PRIVATE_ROOT}/${PRIVATE_COMPOSE}" -f "${PRIVATE_ROOT}/tests/check-image.yml" build --quiet || return 1
-    PRIVATE_BUILT+=("${TESTED}")
 }
 
 # private_name <text>: the text with the tag of this checkout removed again
@@ -48,20 +79,71 @@ private_name() {
     echo "${1//:check-${PRIVATE_OWNER}/}"
 }
 
-# private_image_remove: removes the images of this checkout that private_image
-# built; a failed removal is the result
-private_image_remove() {
-    [[ ${#PRIVATE_BUILT[@]} -eq 0 ]] && return 0
-    docker image rm "${PRIVATE_BUILT[@]}" > /dev/null
+# container_sweep: removes the containers of this run that are still there, found
+# by the label of the run and removed by their checked 64-digit ids; a listing
+# that fails, an output that is no id and a removal that fails are failures
+container_sweep() {
+    local listing id status=0
+    if ! listing=$(docker ps -a --quiet --no-trunc --filter "label=${PRIVATE_RUN_LABEL}"); then
+        echo "FAIL  the containers of this run could not be looked up, so they stay" >&2
+        return 1
+    fi
+    while IFS= read -r id; do
+        [[ -z "${id}" ]] && continue
+        if [[ ! "${id}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "FAIL  the listing of the containers of this run printed no id: ${id}" >&2
+            status=1
+            continue
+        fi
+        if ! docker rm -fv "${id}" > /dev/null; then
+            echo "FAIL  the container ${id} of this run could not be removed" >&2
+            status=1
+        fi
+    done <<< "${listing}"
+    return ${status}
 }
 
-# private_finish <status>: removes the images and ends the script; a failed
-# removal turns a green script red, and a red script keeps its status
+# private_image_remove: removes the private images that private_image tried to
+# build, each after a checked lookup (only a successful empty listing means that
+# it is absent); a tag that existed before with the same id stays; a failed
+# lookup or removal is the result
+private_image_remove() {
+    local index tag now status=0
+    for ((index = ${#PRIVATE_BUILT[@]} - 1; index >= 0; index--)); do
+        tag="${PRIVATE_BUILT[${index}]}"
+        if ! now=$(docker image ls --quiet --filter "reference=${tag}"); then
+            echo "FAIL  the image ${tag} could not be looked up, so it stays" >&2
+            status=1
+            continue
+        fi
+        now="${now%%$'\n'*}"
+        [[ -n "${now}" ]] || continue
+        if [[ -n "${PRIVATE_PRIOR[${index}]}" && "${now}" == "${PRIVATE_PRIOR[${index}]}" ]]; then
+            continue
+        fi
+        if ! docker image rm "${tag}" > /dev/null; then
+            echo "FAIL  the image ${tag} could not be removed" >&2
+            status=1
+        fi
+    done
+    return ${status}
+}
+
+# private_finish <status>: removes the containers of this run and the images,
+# and ends the script; a failed removal turns a green script red, and a red
+# script keeps its status
 private_finish() {
     local status="$1"
+    # the EXIT trap is dropped so that the cleanup does not run twice; INT and TERM
+    # are ignored until it is over, so that a second signal cannot end it half way
+    # and release the locks while a removal still runs
     trap - EXIT
+    trap '' INT TERM
+    if ! container_sweep; then
+        [[ ${status} -ne 0 ]] || status=1
+    fi
     if ! private_image_remove; then
-        echo "FAIL  the image ${PRIVATE_PRODUCT}:check-${PRIVATE_OWNER} could not be removed" >&2
+        echo "FAIL  the cleanup of the image ${PRIVATE_PRODUCT}:check-${PRIVATE_OWNER} failed" >&2
         [[ ${status} -ne 0 ]] || status=1
     fi
     exit "${status}"

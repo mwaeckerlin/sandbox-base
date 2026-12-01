@@ -19,7 +19,8 @@ STACK_IMAGES=("mwaeckerlin/sandbox-base:e2e-${E2E_OWNER}" "sandbox-base-e2e-clie
 stack_use() {
     STACK_FILE="$2"
     export COMPOSE_PROJECT_NAME="$1-${E2E_OWNER}"
-    local lock="${E2E_LOCK_DIR:-${TMPDIR:-/tmp}}/sandbox-base-e2e-${E2E_OWNER}-$1.lock"
+    local lock="${E2E_LOCK_DIR:-${SANDBOX_BASE_ROOT}/build}/e2e-$1.lock"
+    STACK_LOCK="${lock}"
     mkdir -p "$(dirname "${lock}")"
     exec 9> "${lock}"
     if ! flock -n 9; then
