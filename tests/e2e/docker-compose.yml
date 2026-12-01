@@ -108,5 +108,10 @@ configs:
             api_key: not-used-by-the-mock
             mock_response: "Hello from the mock LiteLLM of the sandbox-base test stack."
 
+networks:
+  default:
+    labels: *labels
+
 volumes:
   shared:
+    labels: *labels

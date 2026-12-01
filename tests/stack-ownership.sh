@@ -31,6 +31,33 @@ mkdir "${WORK}/bin" "${WORK}/state"
 cat > "${WORK}/bin/docker" << 'FAKE'
 #!/usr/bin/env bash
 echo "$* [project=${COMPOSE_PROJECT_NAME:-}]" >> "${FAKE_DOCKER_LOG}"
+# the volumes and networks of a stack: FAKE_VOLUMES and FAKE_NETWORKS name the
+# listing (own, foreign, unlabelled, mixed, fail), FAKE_VOLUMES_VIA and
+# FAKE_NETWORKS_VIA the filter that shows it (label, name, both)
+if [[ ( "$1" == volume || "$1" == network ) && "$2" == ls ]]; then
+    kind="${1^^}"
+    state_variable="FAKE_${kind}S"
+    via_variable="FAKE_${kind}S_VIA"
+    state="${!state_variable:-}"
+    via="${!via_variable:-both}"
+    filter=""
+    for argument in "$@"; do
+        case "${argument}" in
+            label=*) filter=label ;;
+            name=*) filter=name ;;
+        esac
+    done
+    if [[ "${via}" == both || "${via}" == "${filter}" ]]; then
+        case "${state}" in
+            fail) exit 1 ;;
+            own) echo "${COMPOSE_PROJECT_NAME}_x ${FAKE_OWNER}" ;;
+            foreign) echo "${COMPOSE_PROJECT_NAME}_x ffffffff" ;;
+            unlabelled) echo "${COMPOSE_PROJECT_NAME}_x " ;;
+            mixed) echo "${COMPOSE_PROJECT_NAME}_x ${FAKE_OWNER}"; echo "${COMPOSE_PROJECT_NAME}_y " ;;
+        esac
+    fi
+    exit 0
+fi
 # compose refuses a file whose ${VARIABLE:?message} is unset or empty
 if [[ "$1" == compose ]]; then
     args=("$@")
@@ -62,6 +89,15 @@ if [[ "$1" == compose && " $* " == *" down "* ]]; then
             [[ ${count} -eq 0 ]] || exit 1
             ;;
     esac
+fi
+# a build or a start of the stack that fails
+if [[ "$1" == compose && " $* " == *" build "* && "${FAKE_BUILD:-}" == fail ]]; then
+    echo "failed to solve: the build of a test image failed" >&2
+    exit 1
+fi
+if [[ "$1" == compose && " $* " == *" up "* && "${FAKE_UP:-}" == fail ]]; then
+    echo "Error response from daemon: cannot start" >&2
+    exit 1
 fi
 # the images of a stack: a listing prints an id for an image that exists
 if [[ "$1 $2" == "image ls" ]]; then
@@ -215,6 +251,35 @@ else
     _fail "failed_stack_removal_keeps_the_images" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
 fi
 
+# a stack without containers keeps everything when a volume or a network of its
+# project is of another owner or of none, also at the end of a list, or cannot
+# be listed, whether the project label or the name prefix shows it; volumes and
+# networks that all carry this owner are removed with the stack
+for kind in VOLUMES NETWORKS; do
+    for via in label name; do
+        for state in foreign unlabelled mixed fail; do
+            export "FAKE_${kind}=${state}" "FAKE_${kind}_VIA=${via}"
+            _helper empty "" stack_down
+            unset "FAKE_${kind}" "FAKE_${kind}_VIA"
+            if [[ ${STATUS} -ne 0 ]] && ! grep -q ' down ' "${FAKE_DOCKER_LOG}" && ! grep -q '^image rm' "${FAKE_DOCKER_LOG}" \
+                    && [[ "${OUTPUT}" == *"another owner, or of none"* || "${OUTPUT}" == *"could not be listed"* ]]; then
+                _pass "stack_without_containers_keeps_everything_when_a_${kind,,}_listing_by_${via}_is_${state}"
+            else
+                _fail "stack_without_containers_keeps_everything_when_a_${kind,,}_listing_by_${via}_is_${state}" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+            fi
+        done
+    done
+done
+export FAKE_VOLUMES=own FAKE_NETWORKS=own
+_helper empty "" stack_down
+unset FAKE_VOLUMES FAKE_NETWORKS
+if [[ ${STATUS} -eq 0 ]] && grep -q ' down ' "${FAKE_DOCKER_LOG}" && grep -q '^volume ls .*label=com.docker.compose.project=' "${FAKE_DOCKER_LOG}" \
+        && grep -q '^network ls .*name=' "${FAKE_DOCKER_LOG}"; then
+    _pass "stack_with_volumes_and_networks_of_this_owner_is_removed"
+else
+    _fail "stack_with_volumes_and_networks_of_this_owner_is_removed" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+
 # the runner keeps a stack it cannot list, one with a container of another
 # owner, one with an unlabelled container, and one whose last container has no label
 for listing in fail foreign unlabelled own_then_unlabelled; do
@@ -261,6 +326,9 @@ echo "==> Ownership contract: tests/run-all.sh"
 cat > "${WORK}/bin/npm" << 'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "${FAKE_NPM_LOG}"
+if [[ -n "${FAKE_NPM_FAIL:-}" && "$*" == *"test:${FAKE_NPM_FAIL}"* ]]; then
+    exit 1
+fi
 exit 0
 FAKE
 chmod +x "${WORK}/bin/npm"
@@ -295,6 +363,45 @@ if [[ ${STATUS} -eq 0 && "${OUTPUT}" == $'docs\ncontract\nownership\nhelpers\ne2
 else
     _fail "run_all_lists_the_groups_without_running_one" "exit ${STATUS}: ${OUTPUT}"
 fi
+
+# a group that fails does not stop the groups after it, and the run ends red;
+# when every group is green, the run ends green
+GROUPS_ALL=$'run --silent test:docs\nrun --silent test:contract\nrun --silent test:ownership\nrun --silent test:helpers\nrun --silent test:e2e'
+for failing in contract e2e; do
+    FAKE_NPM_FAIL="${failing}" _run_all
+    if [[ ${STATUS} -eq 1 && "$(cat "${FAKE_NPM_LOG}")" == "${GROUPS_ALL}" && "${OUTPUT}" == *"red: test:${failing}"* ]]; then
+        _pass "run_all_runs_every_group_after_a_failed_${failing}_group_and_ends_red"
+    else
+        _fail "run_all_runs_every_group_after_a_failed_${failing}_group_and_ends_red" "exit ${STATUS}: ${OUTPUT}; npm: $(cat "${FAKE_NPM_LOG}")"
+    fi
+done
+_run_all
+if [[ ${STATUS} -eq 0 && "$(cat "${FAKE_NPM_LOG}")" == "${GROUPS_ALL}" && "${OUTPUT}" == *"every group from docs to e2e green"* ]]; then
+    _pass "run_all_ends_green_when_every_group_is_green"
+else
+    _fail "run_all_ends_green_when_every_group_is_green" "exit ${STATUS}: ${OUTPUT}; npm: $(cat "${FAKE_NPM_LOG}")"
+fi
+
+echo "==> Ownership contract: the stack runner stops where the stack does not build or start"
+
+# no test starts when the images of the stack do not build, or when the stack
+# does not start; the run is red, and only the stack and the images of this
+# checkout are removed
+for failure in BUILD UP; do
+    if [[ "${failure}" == BUILD ]]; then
+        FAKE_BUILD=fail _runner own
+    else
+        FAKE_UP=fail _runner own
+    fi
+    started=$(grep -c -E '^compose .* (run) ' "${FAKE_DOCKER_LOG}")
+    foreign=$(grep -E '^image rm ' "${FAKE_DOCKER_LOG}" | grep -c -v -E ":(e2e-)?${OWNER}( |\$)")
+    if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"no test runs"* && ${started} -eq 0 && ${foreign} -eq 0 ]] \
+            && grep -q "^compose .* down " "${FAKE_DOCKER_LOG}"; then
+        _pass "runner_starts_no_test_when_the_stack_${failure,,}_fails_and_removes_only_its_own"
+    else
+        _fail "runner_starts_no_test_when_the_stack_${failure,,}_fails_and_removes_only_its_own" "exit ${STATUS}: ${OUTPUT: -300}; $(cat "${FAKE_DOCKER_LOG}")"
+    fi
+done
 
 echo "==> Ownership contract: tests/private-image.sh"
 

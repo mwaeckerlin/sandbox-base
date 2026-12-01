@@ -15,10 +15,16 @@ stack_down || exit 1
 trap stack_exit EXIT
 
 echo "==> Building test stack..."
-docker compose -f "$COMPOSE" build --quiet
+if ! docker compose -f "$COMPOSE" build --quiet; then
+    echo "FAIL: the test stack does not build, no test runs"
+    exit 1
+fi
 
 echo "==> Starting sandbox and LiteLLM..."
-docker compose -f "$COMPOSE" up -d sandbox litellm
+if ! docker compose -f "$COMPOSE" up -d sandbox litellm; then
+    echo "FAIL: the sandbox and LiteLLM do not start, no test runs"
+    exit 1
+fi
 
 echo "==> Running SSH e2e..."
 OUT=$(docker compose -f "$COMPOSE" run --rm runner 2>&1)

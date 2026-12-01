@@ -28,9 +28,9 @@ stack_use() {
     fi
 }
 
-# stack_owned: the containers of the stack were listed, and each one carries
+# _owned_containers: the containers of the stack were listed, and each one carries
 # the owner label of this checkout
-stack_owned() {
+_owned_containers() {
     local listing line
     if ! listing=$(docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.ID}} {{.Label "sandbox-base.e2e-owner"}}'); then
         echo "the containers of the stack ${COMPOSE_PROJECT_NAME} could not be listed, so the stack stays" >&2
@@ -43,6 +43,41 @@ stack_owned() {
             return 1
         fi
     done <<< "${listing}"
+}
+
+# _owned_resources <volume|network> <filter>: the volumes or networks that a
+# listing names carry the owner label of this checkout, each of them; a listing
+# that fails keeps everything. A listing by the name filter matches parts of
+# names, so only the names that start with the project name and an underscore count.
+_owned_resources() {
+    local kind="$1" filter="$2" listing line name
+    if ! listing=$(docker "${kind}" ls --filter "${filter}" --format '{{.Name}} {{.Label "sandbox-base.e2e-owner"}}'); then
+        echo "the ${kind}s of the stack ${COMPOSE_PROJECT_NAME} could not be listed (${filter}), so the stack stays" >&2
+        return 1
+    fi
+    while IFS= read -r line; do
+        [[ -z "${line}" ]] && continue
+        name="${line%% *}"
+        if [[ "${filter}" == name=* && "${name}" != "${COMPOSE_PROJECT_NAME}_"* ]]; then
+            continue
+        fi
+        if [[ "${line}" != *" "* || "${line#* }" != "${E2E_OWNER}" ]]; then
+            echo "the ${kind} ${name} of the stack ${COMPOSE_PROJECT_NAME} is of another owner, or of none, and stays" >&2
+            return 1
+        fi
+    done <<< "${listing}"
+}
+
+# stack_owned: nothing of the stack is of another owner: the containers, and the
+# volumes and networks that Compose down would remove, found by the project label
+# and by the name prefix of the project
+stack_owned() {
+    _owned_containers || return 1
+    local kind
+    for kind in volume network; do
+        _owned_resources "${kind}" "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" || return 1
+        _owned_resources "${kind}" "name=${COMPOSE_PROJECT_NAME}_" || return 1
+    done
 }
 
 # stack_images_down: removes the images of STACK_IMAGES that exist; an image is

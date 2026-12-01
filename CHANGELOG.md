@@ -1,3 +1,7 @@
+- 2026-12-01 **1.0.9**
+    - Test cleanup also verifies ownership of idle volumes and networks. Resources without matching ownership are retained and make the test run fail.
+    - Failed E2E builds and startup now stop before any client test and retain checked cleanup. Runner contracts cover these failures and verify continuation after a failed group with the final success or failure status.
+
 - 2026-12-01 **1.0.8**
     - Test runners use private image tags and ownership-checked stacks, preserve foreign resources and report cleanup failures. The SSH fixture runs without root. Runner options without a group fail promptly; the group list, inclusive ranges and continuation after failures have direct contract checks.
 
