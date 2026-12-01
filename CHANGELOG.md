@@ -1,3 +1,6 @@
+- 2026-12-01 **1.0.8**
+    - Test runners use private image tags and ownership-checked stacks, preserve foreign resources and report cleanup failures. The SSH fixture runs without root. Runner options without a group fail promptly; the group list, inclusive ranges and continuation after failures have direct contract checks.
+
 - 2026-12-01 **1.0.7**
     - A push never cancels a run that a person started by hand
 

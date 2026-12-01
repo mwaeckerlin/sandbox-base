@@ -1,15 +1,44 @@
 # E2E stack: the real sandbox image with a running sshd, exercised by a
-# test runner that generates a fresh keypair, hands the public key over via
-# a shared volume and then works through SSH exactly like a sandbox user.
-# A real LiteLLM with a mock model answers OpenCode, which reaches it the way
-# it reaches the gateway of an agent.
-name: sandbox-base-e2e
+# test runner that logs in with a fresh keypair and works through SSH exactly
+# like a sandbox user. The keypair is made when the image of the test client is
+# built; the service `keys` hands the public key over via a shared volume. A
+# real LiteLLM with a mock model answers OpenCode, which reaches it the way it
+# reaches the gateway of an agent.
+#
+# tests/run-e2e.sh names the compose project (sandbox-base-e2e plus the hash of
+# the path of the checkout) and the owner label: the machine queue attributes
+# the containers to the run that started them, and the runner removes only a
+# stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  sandbox-base.e2e-owner: ${E2E_OWNER:?run the stack through tests/run-e2e.sh}
+
+# the test client runs as an unprivileged user; /shared belongs to it, so the
+# volume that the service `keys` mounts first takes that owner
+x-client: &client
+  labels: *labels
+  image: sandbox-base-e2e-client:${E2E_OWNER:?run the stack through tests/run-e2e.sh}
+  build:
+    dockerfile_inline: |
+      FROM alpine
+      RUN apk add --no-cache openssh-client \
+          && adduser -D tester \
+          && mkdir /shared \
+          && chown tester /shared
+      USER tester
+      WORKDIR /home/tester
+      RUN ssh-keygen -t ed25519 -N '' -f /home/tester/key -q
 
 services:
   sandbox:
-    image: mwaeckerlin/sandbox-base
+    labels: *labels
+    # the image under test: this build gives it the tag of the checkout alone
+    image: mwaeckerlin/sandbox-base:e2e-${E2E_OWNER:?run the stack through tests/run-e2e.sh}
     build:
       context: ../..
+    depends_on:
+      keys:
+        condition: service_completed_successfully
     command:
       - /bin/bash
       - -c
@@ -21,7 +50,14 @@ services:
     volumes:
       - shared:/shared
 
+  keys:
+    <<: *client
+    command: ["cp", "/home/tester/key.pub", "/shared/authorized_keys"]
+    volumes:
+      - shared:/shared
+
   litellm:
+    labels: *labels
     image: ghcr.io/berriai/litellm:main-latest
     command: ["--config", "/etc/litellm.yaml", "--port", "4000"]
     # LiteLLM refuses to start without a master key since October 2026. OpenCode
@@ -35,35 +71,30 @@ services:
         target: /etc/litellm.yaml
 
   runner:
-    image: alpine
+    <<: *client
     depends_on:
       - sandbox
       - litellm
-    volumes:
-      - shared:/shared
     command:
       - /bin/sh
       - -c
       - >
-        apk add --no-cache openssh-client > /dev/null &&
-        ssh-keygen -t ed25519 -N '' -f /root/key -q &&
-        cp /root/key.pub /shared/authorized_keys &&
-        i=0; until ssh -i /root/key -o StrictHostKeyChecking=no
+        i=0; until ssh -i /home/tester/key -o StrictHostKeyChecking=no
         -o ConnectTimeout=2 somebody@sandbox true 2> /dev/null; do
         i=$$((i+1)); if [ $$i -gt 45 ]; then echo SSH-TIMEOUT; exit 1; fi;
         sleep 2; done;
-        ssh -i /root/key -o StrictHostKeyChecking=no somebody@sandbox
+        ssh -i /home/tester/key -o StrictHostKeyChecking=no somebody@sandbox
         'set -e; test "$$(whoami)" = somebody; docker --version;
         docker compose version; git --version; python3 --version;
         node --version; gcc --version > /dev/null; pdflatex --version
         > /dev/null; jq --version; echo SSH-E2E-OK' &&
-        ssh -i /root/key -o StrictHostKeyChecking=no somebody@sandbox
+        ssh -i /home/tester/key -o StrictHostKeyChecking=no somebody@sandbox
         'set -e; i=0; until curl -fsS -o /dev/null http://litellm:4000/health/readiness;
         do i=$$((i+1)); test $$i -lt 60; sleep 3; done;
         mkdir -p checkout; cd checkout;
         OPENCODE_GATEWAY_URL=http://litellm:4000 OPENCODE_MODELS=test-model
         opencode run "Say hello" 2>&1' &&
-        ssh -i /root/key -o StrictHostKeyChecking=no somebody@sandbox
+        ssh -i /home/tester/key -o StrictHostKeyChecking=no somebody@sandbox
         'OPENCODE_GATEWAY_URL=http://litellm:4000 OPENCODE_MODELS=test-model
         opencode models 2>&1 | sed "s/^/MODEL /"'
 

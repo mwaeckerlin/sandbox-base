@@ -9,10 +9,10 @@ set -uo pipefail
 COMPOSE="tests/e2e/docker-compose.yml"
 cd "$(dirname "$0")/.."
 
-cleanup() {
-    docker compose -f "$COMPOSE" down -v --remove-orphans 2>/dev/null || true
-}
-trap cleanup EXIT
+source tests/stack.sh
+stack_use sandbox-base-e2e "$COMPOSE"
+stack_down || exit 1
+trap stack_exit EXIT
 
 echo "==> Building test stack..."
 docker compose -f "$COMPOSE" build --quiet

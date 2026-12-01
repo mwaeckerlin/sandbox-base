@@ -8,14 +8,19 @@
 
 set -uo pipefail
 
+source "$(dirname "$0")/private-image.sh"
+trap private_exit EXIT
 IMAGE="${1:?usage: tests/config-contract.sh IMAGE}"
+# the product name is read under the tag of this checkout
+private_image "${IMAGE}" || { echo "FAIL  the image ${IMAGE} cannot be built"; exit 1; }
+IMAGE="${TESTED}"
 
 PASS=0
 FAIL=0
 declare -a FAILED_NAMES
 
-_pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
-_fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
+_pass() { PASS=$((PASS + 1)); echo "  PASS  ${1//:check-${PRIVATE_OWNER}/}"; }
+_fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("${1//:check-${PRIVATE_OWNER}/}"); echo "  FAIL  ${1//:check-${PRIVATE_OWNER}/}: $2"; }
 
 _check() {
     local name="$1" cmd="$2" msg="$3"

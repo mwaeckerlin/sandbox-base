@@ -1,6 +1,6 @@
 # Tests
 
-Register of all tests, grouped by kind and sorted by the [FEATURES.md](FEATURES.md) number each test covers. `npm test` runs the groups `docs`, `contract` and `e2e` in this order, each also on its own as `npm run test:<group>`; a red group does not stop the groups after it, none depends on another, and `npm test -- --from <group> --to <group>` runs a part of them, both included. The guard `tests/docs-contract.sh` fails when a feature has no test entry here or when any test carries a skip/xfail marker — tests are never skipped.
+Register of all tests, grouped by kind and sorted by the [FEATURES.md](FEATURES.md) number each test covers. `npm test` runs the groups `docs`, `contract`, `ownership`, `helpers` and `e2e` in this order, each also on its own as `npm run test:<group>`; a red group does not stop the groups after it, none depends on another, and `npm test -- --from <group> --to <group>` runs a part of them, both included. The guard `tests/docs-contract.sh` fails when a feature has no test entry here or when any test carries a skip/xfail marker — tests are never skipped.
 
 ## End-to-end
 
@@ -24,3 +24,15 @@ The suite starts the real sshd and exercises the image through an SSH session.
 ## Workflow contract
 
 - **F5** `tests/workflow-contract.sh` of `mwaeckerlin/scratch` — the reusable workflow selects exactly the images a repository publishes; this repository calls it from `.github/workflows/docker.yml`.
+
+## Runner contracts
+
+These contracts check the test tools with synthetic Docker results; they do not replace the real image and E2E checks. Run them with `npm run test:ownership`.
+
+- `tests/stack-ownership.sh` checks the actual runner and cleanup helpers with a fake Docker command. Failed container listings, foreign owners, missing owner labels and mixed ownership leave the stack untouched; a held lock prevents a second invocation from changing it.
+- `tests/stack-ownership.sh` checks that failed initial cleanup stops startup, successful cleanup preserves a successful result, failed final cleanup makes a successful run fail, and an existing failure keeps its exit status. Image lookup failure is distinct from a successful empty listing; cleanup removes only the test image tags it owns.
+- `tests/private-image.sh` builds the product under a private tag derived from the checkout path and holds a lock from build through contract execution and cleanup. Contract commands inspect, create and run that tag. The ownership suite checks the selected identity, failed builds, container IDs, cleanup failures and lock contention; the E2E stack uses its own private images.
+- `tests/helper-user-contract.sh`, run by `npm run test:helpers`, checks helper Dockerfiles and effective Compose users, including an explicit root override of an otherwise unprivileged image. The SSH client fixture runs without root.
+- The ownership contract invokes `tests/run-all.sh` with fake npm. It checks the group list, inclusive ranges, continuation after a failed group and the final result. A missing value after `--from` or `--to` exits `2` with a diagnostic before any group starts.
+
+Run the full regression with `npm test`; individual groups have their own package.json scripts.
