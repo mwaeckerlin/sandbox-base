@@ -1,4 +1,5 @@
-# Changelog
+- 2026-12-01 **1.0.5**
+    - Documentation separates derived image configuration, gateway credentials and development, and explains which user starts SSH and which user runs interactive sessions
 
 - 2026-11-03 **1.0.4**
     - Fix: with the gateway, OpenCode offers the models of LiteLLM alone; the models of OpenCode Zen no longer stand in the model list, and no model call leaves the sandbox past the gateway
