@@ -432,7 +432,7 @@ else
     _fail "run_all_runs_the_inclusive_range_in_order" "exit ${STATUS}: ${OUTPUT}; npm: $(cat "${FAKE_NPM_LOG}")"
 fi
 _run_all --list
-if [[ ${STATUS} -eq 0 && "${OUTPUT}" == $'docs\ncontract\nownership\nhelpers\ne2e' && ! -s "${FAKE_NPM_LOG}" ]]; then
+if [[ ${STATUS} -eq 0 && "${OUTPUT}" == $'docs\npipeline\ncontract\nownership\nhelpers\ne2e' && ! -s "${FAKE_NPM_LOG}" ]]; then
     _pass "run_all_lists_the_groups_without_running_one"
 else
     _fail "run_all_lists_the_groups_without_running_one" "exit ${STATUS}: ${OUTPUT}"
@@ -440,7 +440,7 @@ fi
 
 # a group that fails does not stop the groups after it, and the run ends red;
 # when every group is green, the run ends green
-GROUPS_ALL=$'run --silent test:docs\nrun --silent test:contract\nrun --silent test:ownership\nrun --silent test:helpers\nrun --silent test:e2e'
+GROUPS_ALL=$'run --silent test:docs\nrun --silent test:pipeline\nrun --silent test:contract\nrun --silent test:ownership\nrun --silent test:helpers\nrun --silent test:e2e'
 for failing in contract e2e; do
     FAKE_NPM_FAIL="${failing}" _run_all
     if [[ ${STATUS} -eq 1 && "$(cat "${FAKE_NPM_LOG}")" == "${GROUPS_ALL}" && "${OUTPUT}" == *"red: test:${failing}"* ]]; then

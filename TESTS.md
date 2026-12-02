@@ -1,6 +1,6 @@
 # Tests
 
-Register of all tests, grouped by kind and sorted by the [FEATURES.md](FEATURES.md) number each test covers. `npm test` runs the groups `docs`, `contract`, `ownership`, `helpers` and `e2e` in this order, each also on its own as `npm run test:<group>`; a red group does not stop the groups after it, none depends on another, and `npm test -- --from <group> --to <group>` runs a part of them, both included. The guard `tests/docs-contract.sh` fails when a feature has no test entry here or when any test carries a skip/xfail marker — tests are never skipped.
+Register of all tests, grouped by kind and sorted by the [FEATURES.md](FEATURES.md) number each test covers. `npm test` runs the groups `docs`, `pipeline`, `contract`, `ownership`, `helpers` and `e2e` in this order, each also on its own as `npm run test:<group>`; a red group does not stop the groups after it, none depends on another, and `npm test -- --from <group> --to <group>` runs a part of them, both included. The guard `tests/docs-contract.sh` fails when a feature has no test entry here or when any test carries a skip/xfail marker — tests are never skipped.
 
 ## End-to-end
 
@@ -23,6 +23,7 @@ The suite starts the real sshd and exercises the image through an SSH session.
 
 ## Workflow contract
 
+- **F5** `tests/pipeline-contract.sh` › test_reads_built_image — no npm script named `test` or `test:*`, no pre or post script and no script they call with `npm run` builds an image, so the test step of the pipeline tests the image of its build step (regression: `npm run build` inside `test:contract` built the image a second time and resolved its parent images again).
 - **F5** `tests/workflow-contract.sh` of `mwaeckerlin/scratch` — the reusable workflow selects exactly the images a repository publishes; this repository calls it from `.github/workflows/docker.yml`.
 
 ## Runner contracts
@@ -53,7 +54,7 @@ The private-image handlers exit `130` for INT and `143` for TERM after the runni
 
 ### Group selection and startup
 
-- The ownership contract invokes `tests/run-all.sh` with fake npm. It checks the group list, inclusive ranges, continuation after a failed group and the final result. A missing value after `--from` or `--to` exits `2` with a diagnostic before any group starts.
+- The ownership contract invokes `tests/run-all.sh` with fake npm. It checks the group list (`docs`, `pipeline`, `contract`, `ownership`, `helpers`, `e2e`), inclusive ranges, continuation after a failed group and the final result. A missing value after `--from` or `--to` exits `2` with a diagnostic before any group starts.
 
 - `tests/stack-ownership.sh`: `runner_starts_no_test_when_the_stack_build_fails_and_removes_only_its_own` and `runner_starts_no_test_when_the_stack_up_fails_and_removes_only_its_own` check that failed build or startup prevents the SSH client from running and still cleans up the owned stack. `run_all_runs_every_group_after_a_failed_contract_group_and_ends_red`, `run_all_runs_every_group_after_a_failed_e2e_group_and_ends_red` and `run_all_ends_green_when_every_group_is_green` check group continuation and the actual final exit status.
 

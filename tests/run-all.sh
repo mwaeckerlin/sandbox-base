@@ -9,7 +9,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-GROUPS_IN_ORDER=(docs contract ownership helpers e2e)
+GROUPS_IN_ORDER=(docs pipeline contract ownership helpers e2e)
 FROM="${GROUPS_IN_ORDER[0]}"
 TO="${GROUPS_IN_ORDER[-1]}"
 while [[ $# -gt 0 ]]; do

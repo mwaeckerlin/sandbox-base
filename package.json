@@ -1,12 +1,13 @@
 {
   "name": "@mwaeckerlin/sandbox-base",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "scripts": {
     "build": "docker compose build",
     "deploy": "docker compose push",
     "test": "bash tests/run-all.sh",
     "test:docs": "bash tests/docs-contract.sh",
-    "test:contract": "npm run build && bash tests/config-contract.sh mwaeckerlin/sandbox-base",
+    "test:pipeline": "bash tests/pipeline-contract.sh",
+    "test:contract": "bash tests/config-contract.sh mwaeckerlin/sandbox-base",
     "test:e2e": "bash tests/run-e2e.sh",
     "test:ownership": "bash tests/stack-ownership.sh",
     "test:helpers": "bash tests/helper-user-contract.sh"

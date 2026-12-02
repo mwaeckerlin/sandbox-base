@@ -50,13 +50,13 @@ The generated gateway configuration contains placeholders for credentials; the g
 
 ## Development
 
-`npm test` runs the docs contract (every feature in [FEATURES.md](FEATURES.md) has a test in [TESTS.md](TESTS.md), no skipped tests), the config contract (toolset spot checks, effective sshd hardening, docker client, OpenCode and its configuration, drop-in contract) and an end to end test that starts the real sshd, logs in with a freshly generated key, executes the toolchain through the SSH session and lets OpenCode answer a prompt through a real LiteLLM with a mock model:
+`npm test` runs the docs contract (every feature in [FEATURES.md](FEATURES.md) has a test in [TESTS.md](TESTS.md), no skipped tests), the pipeline contract (no npm script of the tests builds an image), the config contract (toolset spot checks, effective sshd hardening, docker client, OpenCode and its configuration, drop-in contract) and an end to end test that starts the real sshd, logs in with a freshly generated key, executes the toolchain through the SSH session and lets OpenCode answer a prompt through a real LiteLLM with a mock model:
 
 ```bash
 npm test
 ```
 
-A red group does not stop the groups after it. `npm test -- --list` prints the groups in their order (`docs`, `contract`, `e2e`), and `npm test -- --from <group> --to <group>` runs a part of them, both named groups included, such as the rest of a run that was interrupted:
+A red group does not stop the groups after it. `npm test -- --list` prints the groups in their order (`docs`, `pipeline`, `contract`, `e2e`), and `npm test -- --from <group> --to <group>` runs a part of them, both named groups included, such as the rest of a run that was interrupted:
 
 ```bash
 npm test -- --from contract
